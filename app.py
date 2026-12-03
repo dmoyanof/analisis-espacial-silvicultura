@@ -12,6 +12,8 @@ from streamlit_folium import st_folium
 
 from pluviometria import (MAX_DIARIO_MM, MIN_COBERTURA, UMBRAL_DIA_FUERTE, UMBRALES_EVENTO,
                           VENTANA_ANTECEDENTE)
+from pathlib import Path
+
 from procesamiento import (DIST_MAX_PLUVIO_M, RADIO_VECINDAD_M, asignar_lluvia_hoy,
                            cargar_pluviometros, cargar_todo)
 
@@ -32,19 +34,34 @@ def fmt(n, dec=0):
     return f"{n:,.{dec}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+BASE = Path(__file__).parent
+URL_SAB = "https://app.sab.gov.co//sab/ServletTipoSensores?idtiposensor=5"
+
+
+def firma_datos() -> tuple:
+    """Nombre, tamaño y fecha de modificación de los archivos de datos. Al cambiar (p. ej., tras el
+    commit automático de GitHub Actions), la caché se invalida y el tablero recalcula."""
+    archivos = [*BASE.glob("*.geojson"), BASE / "ServletTipoSensores.json",
+                *(BASE / "Precipitacion_diaria").rglob("*.xls"),
+                *(BASE / "Precipitacion_diaria").glob("*.csv")]
+    return tuple(sorted((str(f.relative_to(BASE)), f.stat().st_size, f.stat().st_mtime_ns)
+                        for f in archivos if f.exists()))
+
+
 @st.cache_data(show_spinner="Cargando y cruzando capas geográficas y pluviometría…")
-def datos():
+def datos(firma: tuple):
     return cargar_todo()
 
 
 @st.cache_data(ttl=600, show_spinner="Consultando pluviómetros…")
-def pluviometros():
-    """Servicio en tiempo cuasi real si se configura PLUVIOMETROS_URL; si no, la foto local."""
+def pluviometros(firma: tuple):
+    """Servicio del SAB en tiempo real (o PLUVIOMETROS_URL); si falla, la última foto del repositorio."""
     url = os.environ.get("PLUVIOMETROS_URL")
     try:
         url = url or st.secrets.get("PLUVIOMETROS_URL")
     except Exception:  # sin secrets.toml
         pass
+    url = url or URL_SAB
     if url:
         try:
             return cargar_pluviometros(url), "servicio en línea"
@@ -53,9 +70,10 @@ def pluviometros():
     return cargar_pluviometros(), "archivo local ServletTipoSensores.json"
 
 
-D = datos()
+FIRMA = firma_datos()
+D = datos(FIRMA)
 zona_urbana, volc, malla, estaciones, serie = D["zona"], D["volc"], D["malla"], D["estaciones"], D["serie"]
-pluvio, fuente_pluvio = pluviometros()
+pluvio, fuente_pluvio = pluviometros(FIRMA)
 amenaza = asignar_lluvia_hoy(D["amenaza"], pluvio)
 ultima_lectura = pluvio.attrs["ultima_lectura"]
 zonas_orden = sorted(malla["zona_lluvia"].unique(),
@@ -512,6 +530,7 @@ with tab3:
 
 with tab4:
     st.markdown("#### Lluvia diaria")
+    dias_tr = pd.DatetimeIndex(serie.attrs.get("dias_tiempo_real", ()))
     st.markdown("La fuente advierte que son **datos crudos no validados en su totalidad**. Controles aplicados:")
     desc = D["descartados"]
     cobertura = estaciones["cobertura"]
@@ -531,7 +550,12 @@ with tab4:
         f"- {int(estaciones['estacion_util'].sum())} estaciones válidas alimentan la interpolación "
         "(distancia inversa, 4 vecinos) y la lluvia local de cada caída (3 vecinos).\n"
         "- La capa de polígonos de precipitación 2024 se retiró del análisis: no coincidía con los "
-        "pluviómetros (r = 0,00 en 53 estaciones).")
+        "pluviómetros (r = 0,00 en 53 estaciones).\n"
+        + (f"- **{len(dias_tr)} días vienen de las capturas automáticas** del servicio en tiempo real "
+           f"({dias_tr.min():%d/%m/%Y} – {dias_tr.max():%d/%m/%Y}), aún sin reporte mensual. Son acumulados "
+           "hasta la última captura del día, por lo que pueden quedar por debajo del total; el reporte "
+           "mensual los reemplaza al agregarse a Precipitacion_diaria/<año>/."
+           if len(dias_tr) else ""))
     st.dataframe(resumen.assign(desde=resumen["desde"].dt.strftime("%Y-%m-%d"),
                                 hasta=resumen["hasta"].dt.strftime("%Y-%m-%d")).rename(
         columns={"motivo": "Motivo", "estacion": "Estación", "lecturas": "Lecturas descartadas",

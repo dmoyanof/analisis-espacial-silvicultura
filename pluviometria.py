@@ -1,8 +1,12 @@
-"""Red de pluviómetros de Bogotá: series diarias 2024‑2026, control de calidad e interpolación.
+"""Red de pluviómetros de Bogotá: series diarias, control de calidad e interpolación.
 
-Fuente: reportes mensuales "Reportes_Acumulados_<mes>_<año>.xls" (una fila por día, una columna por
-estación). La fuente advierte que son datos crudos no validados en su totalidad: aquí se aplica un
-control de calidad explícito y documentado. Coordenadas de cada estación: ServletTipoSensores.json.
+Fuentes de lluvia diaria (datos crudos no validados en su totalidad; aquí se depuran):
+  1. Reportes mensuales "Precipitacion_diaria/<año>/Reportes_Acumulados_<mes>_<año>.xls"
+     (una fila por día, una columna por estación). Son la fuente preferente.
+  2. Precipitacion_diaria/lluvia_diaria_sab.csv: acumulados del día capturados del servicio en tiempo
+     real del SAB por actualizar_lluvias.py (GitHub Actions). Solo completa los días que todavía no
+     tienen reporte mensual.
+Coordenadas de cada estación: ServletTipoSensores.json, completadas con las del CSV.
 """
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ import pandas as pd
 DATA_DIR = Path(__file__).parent
 CARPETA_DIARIA = DATA_DIR / "Precipitacion_diaria"
 CATALOGO = DATA_DIR / "ServletTipoSensores.json"
+CAPTURAS_SAB = CARPETA_DIARIA / "lluvia_diaria_sab.csv"
 CRS_GEO, CRS_METRICO = 4686, 3116
 
 MAX_DIARIO_MM = 150      # por encima: físicamente inverosímil en Bogotá para un día → falla de sensor
@@ -25,8 +30,22 @@ VENTANA_ANTECEDENTE = 60  # días: el ciclo de caídas sigue a la lluvia del mes
 IDW_K, IDW_P = 4, 2
 
 
+def leer_capturas_sab() -> pd.DataFrame:
+    """Capturas en tiempo real (formato largo) del CSV que mantiene actualizar_lluvias.py."""
+    if not CAPTURAS_SAB.exists():
+        return pd.DataFrame(columns=["fecha", "estacion", "acumulado_mm", "latitud", "longitud"])
+    c = pd.read_csv(CAPTURAS_SAB)
+    c["fecha"] = pd.to_datetime(c["fecha"], errors="coerce")
+    c["acumulado_mm"] = pd.to_numeric(c["acumulado_mm"], errors="coerce")
+    return c.dropna(subset=["fecha", "estacion"])
+
+
 def leer_series() -> pd.DataFrame:
-    """Matriz diaria crudas: índice fecha, columnas estación (mm)."""
+    """Matriz diaria cruda: índice fecha, columnas estación (mm).
+
+    Los reportes mensuales mandan; las capturas en tiempo real solo llenan días o estaciones que los
+    reportes no tienen. attrs["dias_tiempo_real"] lista los días que vienen de las capturas.
+    """
     partes = []
     for f in sorted(CARPETA_DIARIA.glob("*/*.xls")):
         d = pd.read_excel(f, header=1)
@@ -34,7 +53,17 @@ def leer_series() -> pd.DataFrame:
         d.index = pd.to_datetime(d.pop("FECHALECTURA").astype(str).str[:10])
         partes.append(d)
     w = pd.concat(partes).apply(pd.to_numeric, errors="coerce").sort_index()
-    return w[~w.index.duplicated()]
+    w = w[~w.index.duplicated()]
+    dias_tr = pd.DatetimeIndex([])
+    cap = leer_capturas_sab()
+    if len(cap):
+        ancho = cap.pivot_table(index="fecha", columns="estacion", values="acumulado_mm", aggfunc="max")
+        dias_tr = ancho.index.difference(w.index[w.notna().any(axis=1)])
+        w = w.combine_first(ancho)  # conserva el reporte mensual donde existe
+        w = w.reindex(pd.date_range(w.index.min(), w.index.max()))  # días sin dato = NaN explícito
+    w.index.name = "fecha"
+    w.attrs["dias_tiempo_real"] = tuple(dias_tr)  # tupla: pandas compara attrs al concatenar
+    return w
 
 
 def control_calidad(crudo: pd.DataFrame):
@@ -53,12 +82,19 @@ def control_calidad(crudo: pd.DataFrame):
 
 def catalogo_estaciones() -> pd.DataFrame:
     d = pd.DataFrame(json.loads(CATALOGO.read_text(encoding="utf-8"))["TipoSensores"])
-    d = d.drop_duplicates("ESTACION").set_index("ESTACION")
-    return d[["LATITUD", "LONGITUD", "LOCALIDAD", "ALTITUD"]]
+    d = d.drop_duplicates("ESTACION").set_index("ESTACION")[["LATITUD", "LONGITUD", "LOCALIDAD", "ALTITUD"]]
+    # Estaciones que el servicio dejó de listar: usar las coordenadas guardadas en las capturas
+    cap = leer_capturas_sab().dropna(subset=["latitud", "longitud"])
+    if len(cap):
+        extra = (cap.sort_values("fecha").drop_duplicates("estacion", keep="last").set_index("estacion")
+                 [["latitud", "longitud", "localidad"]]
+                 .rename(columns={"latitud": "LATITUD", "longitud": "LONGITUD", "localidad": "LOCALIDAD"}))
+        d = pd.concat([d, extra[~extra.index.isin(d.index)]])
+    return d
 
 
 def metricas_estaciones(serie: pd.DataFrame, cobertura: pd.Series) -> gpd.GeoDataFrame:
-    """Climatología 2024‑2026 por estación + lluvia antecedente de los últimos 60 días."""
+    """Climatología por estación + lluvia antecedente de los últimos 60 días."""
     cat = catalogo_estaciones()
     ids = [e for e in serie.columns if e in cat.index]
     s = serie[ids]
@@ -136,6 +172,7 @@ def etiquetas_zona(cortes):
 def cargar_pluviometria(zona: gpd.GeoDataFrame):
     crudo = leer_series()
     serie, descartados, cobertura = control_calidad(crudo)
+    serie.attrs["dias_tiempo_real"] = crudo.attrs.get("dias_tiempo_real", ())
     est = metricas_estaciones(serie, cobertura)
     malla = superficie(est, zona)
     # Zonas de lluvia = terciles de área urbana según la superficie interpolada de los pluviómetros

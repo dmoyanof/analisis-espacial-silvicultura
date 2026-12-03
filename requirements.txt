@@ -8,3 +8,4 @@ plotly>=5.19
 folium>=0.17
 streamlit-folium>=0.22
 xlrd>=2.0
+openpyxl>=3.1
