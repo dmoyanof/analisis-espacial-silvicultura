@@ -294,19 +294,34 @@ def construir_mapa(v, a):
 st_folium(construir_mapa(v, a), height=560, use_container_width=True, returned_objects=[])
 
 # ---------------------------------------------------------------- correlaciones
-LAYOUT = dict(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-              font=dict(color="#efefef", size=13), margin=dict(l=10, r=10, t=95, b=10),
+# Gráficas autocontenidas en oscuro: fondo opaco y colores de texto explícitos, y se muestran con
+# theme=None para que Streamlit no les aplique el tema del navegador. Así siguen legibles aunque la
+# página llegara a mostrarse en claro.
+FONDO = "#141414"        # = theme.backgroundColor en .streamlit/config.toml
+TEXTO = "#efefef"        # títulos, leyendas, etiquetas (contraste 16:1 sobre FONDO)
+TEXTO_EJES = "#c8c8c8"   # números y títulos de ejes (contraste 11:1)
+LAYOUT = dict(template="plotly_dark", paper_bgcolor=FONDO, plot_bgcolor=FONDO,
+              font=dict(color=TEXTO, size=13), margin=dict(l=10, r=10, t=95, b=10),
               barcornerradius=4, bargap=0.25, bargroupgap=0.08,
-              legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0, title=None),
-              title=dict(y=0.97, yanchor="top", x=0.01, xanchor="left"),
-              hoverlabel=dict(bgcolor="#262626"))
+              legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0, title=None,
+                          bgcolor="rgba(0,0,0,0)", font=dict(color=TEXTO)),
+              title=dict(y=0.97, yanchor="top", x=0.01, xanchor="left", font=dict(color=TEXTO)),
+              hoverlabel=dict(bgcolor="#262626", bordercolor="#5a5a5a", font=dict(color=TEXTO)))
 
 
 def estilo(fig, **kw):
     fig.update_layout(**{**LAYOUT, **kw})
-    fig.update_xaxes(gridcolor="#2a2a2a", zeroline=False)
-    fig.update_yaxes(gridcolor="#2a2a2a", zeroline=False)
+    ejes = dict(gridcolor="#2a2a2a", zeroline=False, linecolor="#3a3a3a", color=TEXTO_EJES,
+                tickfont=dict(color=TEXTO_EJES), title_font=dict(color=TEXTO_EJES))
+    fig.update_xaxes(**ejes)
+    fig.update_yaxes(**ejes)
+    fig.update_annotations(font_color=TEXTO)  # subtítulos de make_subplots
     return fig
+
+
+def mostrar(fig, **kw):
+    """Muestra una figura Plotly con el estilo oscuro propio, sin heredar el tema de Streamlit."""
+    st.plotly_chart(estilo(fig, **kw), theme=None)
 
 
 serie_util = serie[[e for e in estaciones.index[estaciones["estacion_util"]]]]
@@ -335,7 +350,7 @@ with tab1:
                      labels={"zona": f"Lluvia media anual {PER}", "pct": "% del total"},
                      title="¿Se concentran las caídas donde más llueve?")
         fig.update_traces(hovertemplate="%{x}<br>%{y:.1f}%<extra>%{fullData.name}</extra>")
-        st.plotly_chart(estilo(fig))
+        mostrar(fig)
         st.caption("Cada zona ocupa un tercio del área urbana. Si la lluvia no importara, la barra "
                    "aqua igualaría a la gris en las tres.")
     with c2:
@@ -350,7 +365,7 @@ with tab1:
                      title="Volcamientos por km² según zona de lluvia")
         fig.update_traces(hovertemplate="%{x}<br><b>%{y:.1f}</b> caídas/km²<br>"
                           "%{customdata[0]:.0f} caídas en %{customdata[1]:.0f} km²<extra></extra>")
-        st.plotly_chart(estilo(fig, showlegend=False))
+        mostrar(fig, showlegend=False)
         st.caption("Ojo: la zona alta coincide con el nororiente (Suba, Usaquén, Chapinero), donde "
                    "también hay más árboles y más reportes. Sin censo de arbolado no se puede "
                    "separar el efecto de la lluvia del de la densidad de árboles.")
@@ -373,7 +388,7 @@ with tab1:
                         hovertemplate="%{x}: %{y:.1f}% del total anual<extra>" + col + "</extra>")
     fig.update_layout(title="Ciclo anual: volcamientos vs. lluvia (% del total anual)",
                       yaxis_title="% del total anual", hovermode="x unified")
-    st.plotly_chart(estilo(fig))
+    mostrar(fig)
     st.caption(f"Correlación mensual de las caídas con la lluvia del mes: r = {r1:.2f}; con la lluvia "
                f"del mes + el anterior: r = {r2:.2f} (n = 12 meses). Periodos distintos: las caídas son "
                f"2011‑2023 y la lluvia {PER}: se comparan ciclos típicos. La relación evento a evento "
@@ -385,7 +400,7 @@ with tab1:
                  labels={"mes": "", "mm": "mm (promedio de la red)"},
                  title="Lluvia mensual promedio de la red de pluviómetros")
     fig.update_traces(hovertemplate="%{x|%b %Y}: <b>%{y:.0f} mm</b><extra></extra>")
-    st.plotly_chart(estilo(fig, showlegend=False, height=360))
+    mostrar(fig, showlegend=False, height=360)
 
     # ---- Evento a evento: periodo en que coinciden caídas (fecha confiable) y lluvia diaria
     st.markdown(f"#### Evento a evento: {ini_ev:%d/%m/%Y} – {fin_ev:%d/%m/%Y}")
@@ -411,7 +426,7 @@ with tab1:
                          title="¿Llovió más de lo normal antes de cada caída?")
             fig.update_traces(hovertemplate="%{y}<br><b>%{x:.1f}%</b> (n = %{customdata[0]})"
                                             "<extra>%{fullData.name}</extra>")
-            st.plotly_chart(estilo(fig, height=380))
+            mostrar(fig, height=380)
             st.caption("Gris: fracción de días del periodo en que el mismo sitio superó el umbral (lo "
                        "esperable si la lluvia no influyera). Aqua: fracción de caídas que ocurrieron así.")
         with c2:
@@ -427,7 +442,7 @@ with tab1:
                          title="Caídas por día según la lluvia de los 3 días previos")
             fig.update_traces(hovertemplate="%{x}: <b>%{y:.1f}</b> caídas/día<br>%{customdata[0]} días"
                                             "<extra></extra>")
-            st.plotly_chart(estilo(fig, showlegend=False, height=380))
+            mostrar(fig, showlegend=False, height=380)
             st.caption("Lluvia de la ciudad = promedio diario de la red de pluviómetros válidos.")
 
         from plotly.subplots import make_subplots
@@ -439,7 +454,7 @@ with tab1:
                     hovertemplate="%{x|%d/%m/%Y}: <b>%{y:.1f} mm</b><extra></extra>")
         fig.update_layout(title="Serie diaria: caídas y lluvia", barcornerradius=1, bargap=0.1)
         fig.update_annotations(font_size=12, x=0, xanchor="left")
-        st.plotly_chart(estilo(fig, showlegend=False, height=460))
+        mostrar(fig, showlegend=False, height=460)
     else:
         st.info("La selección actual tiene muy pocas caídas en el periodo con lluvia diaria.")
 
@@ -465,7 +480,7 @@ with tab2:
     fig.update_layout(barmode="group", xaxis_title="% del total de cada capa", yaxis_title=None,
                       title="Especies críticas: caídas reales vs. vigilancia preventiva",
                       height=max(420, 34 * len(d)))
-    st.plotly_chart(estilo(fig))
+    mostrar(fig)
     st.caption("Especies con barra aqua y sin barra naranja se caen con frecuencia pero no están en "
                "el inventario de amenaza: posibles vacíos de vigilancia.")
 
@@ -476,7 +491,7 @@ with tab2:
                      category_orders={"especie": list(cv.index[:8])},
                      labels={"altura_m": "Altura del árbol caído (m)", "especie": ""},
                      title="Altura de los árboles caídos (top 8 especies, solo registros con medición)")
-        st.plotly_chart(estilo(fig, showlegend=False))
+        mostrar(fig, showlegend=False)
 
 with tab3:
     c1, c2 = st.columns(2)
@@ -498,7 +513,7 @@ with tab3:
                     hovertemplate="%{y}<br>%{x:.1f}% (%{customdata:.0f} árboles)<extra></extra>")
         fig.update_layout(barmode="group", title="Distribución por localidad", height=640,
                           xaxis_title="% del total de cada capa")
-        st.plotly_chart(estilo(fig))
+        mostrar(fig)
     with c2:
         e = v[v["grupo_emplazamiento"] != "Sin dato"]
         ct = pd.crosstab(e["zona_lluvia"], e["grupo_emplazamiento"], normalize="index") * 100
@@ -514,7 +529,7 @@ with tab3:
         fig.update_layout(barmode="stack", title="Emplazamiento de los árboles caídos por zona de lluvia",
                           yaxis_title="% de caídas en la zona", xaxis_title=f"Lluvia media anual {PER}",
                           barcornerradius=0, height=640)
-        st.plotly_chart(estilo(fig))
+        mostrar(fig)
 
     ea = (a.groupby("emplazamiento")
           .agg(n=("codigo_arbol", "size"),
@@ -526,7 +541,7 @@ with tab3:
                      labels={"n": "Árboles en amenaza", "emplazamiento": ""},
                      title="Árboles en amenaza por tipo de emplazamiento")
         fig.update_traces(hovertemplate="%{y}: <b>%{x}</b> árboles<br>%{customdata[0]}<extra></extra>")
-        st.plotly_chart(estilo(fig, showlegend=False, height=380))
+        mostrar(fig, showlegend=False, height=380)
 
 with tab4:
     st.markdown("#### Lluvia diaria")
