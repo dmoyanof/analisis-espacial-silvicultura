@@ -1,0 +1,48 @@
+name: Actualizar datos de lluvia (SAB)
+
+on:
+  schedule:
+    # Cada 8 horas: 04:50, 12:50 y 20:50 UTC = 23:50, 07:50 y 15:50 en Bogotá (UTC‑5, sin horario de verano).
+    # La corrida de las 23:50 captura el acumulado del día casi completo antes del reinicio de medianoche.
+    # GitHub puede retrasar las ejecuciones programadas varios minutos en horas de alta carga.
+    - cron: '50 4,12,20 * * *'
+  workflow_dispatch:   # botón "Run workflow" en la pestaña Actions
+
+permissions:
+  contents: write      # necesario para hacer commit y push con GITHUB_TOKEN
+
+concurrency:           # nunca dos actualizaciones a la vez (evita conflictos en el push)
+  group: actualizar-datos
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependencias
+        run: pip install requests pandas
+
+      - name: Consultar el SAB e integrar al histórico
+        run: python actualizar_lluvias.py
+
+      - name: Commit y push de los datos nuevos
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add Precipitacion_diaria/lluvia_diaria_sab.csv ServletTipoSensores.json
+          if git diff --cached --quiet; then
+            echo "Sin cambios en los datos; no hay nada que publicar."
+            exit 0
+          fi
+          git commit -m "Datos: lluvia SAB $(TZ=America/Bogota date +'%Y-%m-%d %H:%M') (hora Bogotá)"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
